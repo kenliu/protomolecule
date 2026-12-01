@@ -251,10 +251,10 @@ func (s *Scheduler) isDue(schedule string, taskID string, catchup bool, now time
 	// tasks to fire simultaneously on first start or after state file deletion.
 	// Catchup is skipped when there's no history; we don't know what was missed.
 	if state == nil || state.LastSuccess == nil {
+		// Keep the time in loc: cron.Next matches fields in its argument's location.
 		truncated := now.In(loc).Truncate(time.Minute)
-		truncatedUTC := truncated.UTC()
-		prev := truncatedUTC.Add(-1 * time.Minute)
-		return sched.Next(prev).Equal(truncatedUTC)
+		prev := truncated.Add(-1 * time.Minute)
+		return sched.Next(prev).Equal(truncated)
 	}
 
 	lastSuccess := *state.LastSuccess
@@ -279,12 +279,11 @@ func (s *Scheduler) isDue(schedule string, taskID string, catchup bool, now time
 
 	// No catchup: only due if the current minute matches the cron expression
 	// i.e., we're within the current firing window
+	// Keep the time in loc: cron.Next matches fields in its argument's location.
 	truncated := now.In(loc).Truncate(time.Minute)
-	truncatedUTC := truncated.UTC()
 	// The next firing after one minute before truncated should equal truncated
-	prev := truncatedUTC.Add(-1 * time.Minute)
-	nextAfterPrev := sched.Next(prev)
-	return nextAfterPrev.Equal(truncatedUTC)
+	prev := truncated.Add(-1 * time.Minute)
+	return sched.Next(prev).Equal(truncated)
 }
 
 // computeLastFiring finds the most recent time the cron schedule would have fired
@@ -294,6 +293,8 @@ func (s *Scheduler) computeLastFiring(sched cron.Schedule, now time.Time, loc *t
 	// Start from far enough back to guarantee we find the most recent firing.
 	// For monthly schedules we need 32 days, for weekly 8 days, for daily 25 hours, etc.
 	// Use 32 days as a safe default that covers all reasonable schedules including monthly.
+	// Convert to loc first so cron.Next evaluates the schedule in the configured timezone.
+	now = now.In(loc)
 	start := now.Add(-32 * 24 * time.Hour)
 
 	var lastFiring time.Time
@@ -303,10 +304,21 @@ func (s *Scheduler) computeLastFiring(sched cron.Schedule, now time.Time, loc *t
 		if next.After(now) {
 			break
 		}
-		lastFiring = next
 		cursor = next
+		// On DST fall-back, cron returns the same wall-clock time twice (e.g. 1:00 PDT
+		// and 1:00 PST). Treat the repeat as the same firing so the task runs once.
+		if !lastFiring.IsZero() && sameWallClock(next, lastFiring) {
+			continue
+		}
+		lastFiring = next
 	}
 	return lastFiring
+}
+
+// sameWallClock reports whether a and b show the same local date and minute.
+func sameWallClock(a, b time.Time) bool {
+	const layout = "2006-01-02 15:04"
+	return a.Format(layout) == b.Format(layout)
 }
 
 // lastScheduledFiring is a convenience wrapper for computeLastFiring
