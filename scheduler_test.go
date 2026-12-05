@@ -2248,3 +2248,62 @@ done:
 		t.Errorf("total attempts = %d, want <= %d (hard cap)", totalAttempts, wantMaxAttempts)
 	}
 }
+
+// ============================================================================
+// Timezone regression: catchup=false must match cron hours in the configured
+// timezone, not UTC. Times below are built in UTC on purpose so the result
+// can't depend on the machine's local timezone.
+// ============================================================================
+
+func TestScheduler_CatchupFalse_UsesConfiguredTimezone(t *testing.T) {
+	cfg := newTestConfig("America/New_York")
+	clock := &FakeClock{T: time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)}
+	sched, state := newTestScheduler(cfg, clock, &FakeNetworkChecker{Available: true}, NewFakeExecutor())
+	loc := cfg.location
+
+	// 9:15 ET on Tue Dec 1 2026 is 14:15 UTC (EST, UTC-5).
+	at915ET := time.Date(2026, 12, 1, 14, 15, 0, 0, time.UTC)
+	// 9:15 UTC is 4:15 ET, which is where the old code fired.
+	at915UTC := time.Date(2026, 12, 1, 9, 15, 0, 0, time.UTC)
+
+	yesterday := time.Date(2026, 11, 30, 14, 15, 30, 0, time.UTC)
+	state.UpdateTask("brief", func(ts *TaskState) { ts.LastSuccess = timePtr(yesterday) })
+
+	if !sched.isDue("15 9 * * 1-5", "brief", false, at915ET, loc) {
+		t.Error("catchup=false: expected due at 9:15 ET")
+	}
+	if sched.isDue("15 9 * * 1-5", "brief", false, at915UTC, loc) {
+		t.Error("catchup=false: should not be due at 9:15 UTC (4:15 ET)")
+	}
+}
+
+func TestScheduler_NoHistory_UsesConfiguredTimezone(t *testing.T) {
+	cfg := newTestConfig("America/New_York")
+	clock := &FakeClock{T: time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)}
+	sched, _ := newTestScheduler(cfg, clock, &FakeNetworkChecker{Available: true}, NewFakeExecutor())
+	loc := cfg.location
+
+	at915ET := time.Date(2026, 12, 1, 14, 15, 0, 0, time.UTC)
+	at915UTC := time.Date(2026, 12, 1, 9, 15, 0, 0, time.UTC)
+
+	if !sched.isDue("15 9 * * 1-5", "fresh", false, at915ET, loc) {
+		t.Error("no history: expected due at 9:15 ET")
+	}
+	if sched.isDue("15 9 * * 1-5", "fresh", false, at915UTC, loc) {
+		t.Error("no history: should not be due at 9:15 UTC (4:15 ET)")
+	}
+}
+
+func TestScheduler_LastScheduledFiring_UTCNow(t *testing.T) {
+	cfg := newTestConfig("America/New_York")
+	clock := &FakeClock{T: time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)}
+	sched, _ := newTestScheduler(cfg, clock, &FakeNetworkChecker{Available: true}, NewFakeExecutor())
+
+	// now = 10:00 ET Dec 1, passed in UTC.
+	now := time.Date(2026, 12, 1, 15, 0, 0, 0, time.UTC)
+	got := sched.lastScheduledFiring("15 9 * * *", now, cfg.location)
+	want := time.Date(2026, 12, 1, 9, 15, 0, 0, cfg.location)
+	if !got.Equal(want) {
+		t.Errorf("lastScheduledFiring = %v, want %v", got, want)
+	}
+}
